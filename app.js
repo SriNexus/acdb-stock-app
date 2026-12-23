@@ -1,176 +1,191 @@
-// All screens of the app. The server decides what each person can see and add.
-const TYPE_NAME = { made: 'Boxes made', sent: 'Sent to warehouse', count: 'Stock count', purchase: 'Purchase' };
-const TYPE_SHORT = { made: 'Made', sent: 'Sent', count: 'Count', purchase: 'Purchase' };
-let data = null, tab = 'Home', type = '', request = '', busy = false;
-
+// Opens the screens and handles every tap.
 const $ = id => document.getElementById(id);
-const esc = v => String(v).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
-const n = v => Number(v).toLocaleString('en-IN');
-const day = d => d ? d.split('-').reverse().join('-') : '';
-const newRequest = () => Date.now().toString(36) + '-' + Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16)).join('');
-
-async function call(body) {
-  body.session = localStorage.getItem('session') || '';
-  let res;
-  try {
-    // text/plain keeps the request simple, Apps Script cannot answer a CORS pre-check
-    const r = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) });
-    res = await r.json();
-  } catch (e) { throw new Error('No connection. Check the internet and try again.'); }
-  if (!res.ok) {
-    if (res.login) showLogin();
-    throw new Error(res.error);
-  }
-  return res.data;
-}
+let tab = 'Home', type = '', filter = '', old = null, installEvent = null, onYes = null, drawn = '';
+const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 
 function toast(text, error) {
   $('toast').textContent = text;
   $('toast').className = error ? 'show error' : 'show';
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { $('toast').className = ''; }, error ? 6000 : 3000);
+  toast.timer = setTimeout(() => { $('toast').className = ''; }, error ? 6000 : 2500);
 }
+function openSheet(html) { $('sheet').innerHTML = html; if (!$('sheet').open) $('sheet').showModal(); }
 
-// ---------- login ----------
 function showLogin() {
-  localStorage.removeItem('session');
-  data = null;
   $('top').hidden = $('tabs').hidden = true;
-  $('page').innerHTML = '<div class="card login"><h1>ACDB DCDB Stock</h1><form id="login"><label for="email">Gmail</label><input id="email" type="email" required autocomplete="username"><label for="pin">PIN</label><input id="pin" type="password" inputmode="numeric" maxlength="6" required autocomplete="current-password"><button class="save">Sign in</button></form><div id="signin"></div></div>';
+  if ($('sheet').open) $('sheet').close();
+  drawn = type = '';
+  $('page').className = '';
+  $('page').innerHTML = loginScreen();
   showGoogleButton();
 }
-function showGoogleButton() {
-  if (!CLIENT_ID || !$('signin') || !window.google) return;
-  google.accounts.id.initialize({ client_id: CLIENT_ID, callback: signedIn });
-  google.accounts.id.renderButton($('signin'), { theme: 'filled_blue', size: 'large', text: 'signin_with' });
+
+// ---------- draw ----------
+function show() {
+  if (!data) return;
+  const form = tab === 'Add' && type;
+  $('top').hidden = false;
+  $('tabs').hidden = !!form;
+  $('tabs').innerHTML = tabBar(tab);
+  drawTop();
+  const html = form ? formScreen(type, old) : { Home: homeScreen, Stock: stockScreen, Add: chooseScreen, History: () => historyScreen(filter) }[tab]();
+  $('page').className = form ? 'form' : '';
+  $('page').innerHTML = drawn = html;
+  if (form) total();
 }
-async function signedIn(answer) {
-  try { await enter({ action: 'login', credential: answer.credential }); } catch (e) { toast(e.message, true); }
+function drawTop() {
+  const form = tab === 'Add' && type;
+  $('top').innerHTML = topBar(form ? TYPES[type].name : { Home: 'CSGPL Stock', Stock: 'Stock now', Add: 'New entry', History: 'History' }[tab], form);
 }
-async function enter(body) {
-  const res = await call(body);
-  localStorage.setItem('session', res.session);
-  tab = 'Home'; type = request = '';
-  await load();
+// New numbers came. An open form is never drawn again, so nothing typed is lost.
+function changed(onlyTop) {
+  if (!data || !signedIn()) return;
+  drawTop();
+  if (onlyTop || (tab === 'Add' && type)) return;
+  const html = { Home: homeScreen, Stock: stockScreen, Add: chooseScreen, History: () => historyScreen(filter) }[tab]();
+  if (html !== drawn) show();
+}
+function go(to, newType = '', values = null) {
+  tab = to; type = newType; old = values;
+  show();
+  scrollTo(0, 0);
+}
+// The back button of the phone closes the form first.
+function openForm(t, values) { history.pushState({ form: 1 }, ''); go('Add', t, values); }
+
+// ---------- form ----------
+const readRows = () => [...document.querySelectorAll('[data-what]')].filter(i => i.value !== '' && !(Number(i.value) === 0 && type !== 'count')).map(i => ({ what: i.dataset.what, qty: Number(i.value) }));
+function total() {
+  const rows = readRows(), boxes = type === 'made' || type === 'sent';
+  $('total').innerHTML = boxes ? `<b>${num(sum(rows, 'qty'))}</b> boxes` : `<b>${rows.length}</b> ${rows.length === 1 ? 'item' : 'items'}`;
+  if (type !== 'sent') return;
+  const person = peopleNow().find(p => p.name === ($('name') ? $('name').value : data.user.name));
+  document.querySelectorAll('[data-row]').forEach(r => {
+    const box = person && person.boxes.find(b => b.product === r.dataset.row);
+    r.querySelector('small').textContent = box ? 'Left: ' + num(box.left) : '';
+    r.classList.toggle('wrong', !!box && Number(r.querySelector('input').value) > box.left);
+  });
+}
+function save() {
+  const rows = readRows();
+  if (!rows.length) return toast(type === 'count' ? 'Enter at least one count' : 'Enter at least one quantity', true);
+  if (document.querySelector('.wrong')) return toast('You cannot send more boxes than are left', true);
+  const body = { action: 'add', type, request: old ? old.request : newRequest(), date: $('date').value, rows };
+  if ($('name')) body.name = $('name').value;
+  if ($('vendor')) body.vendor = $('vendor').value.trim();
+  $('toast').className = '';
+  go('Home');
+  addToQueue(body);
+  show();
 }
 
-// ---------- screens ----------
-async function load() {
-  if (!data) $('page').innerHTML = '<p class="wait">Loading...</p>';
+// ---------- sign in ----------
+async function enter(body) {
+  const button = document.querySelector('#login .main');
+  button.disabled = true;
+  button.textContent = 'Signing in';
   try {
-    data = await call({ action: 'home' });
-    show();
+    const res = await call(body);
+    localStorage.setItem('session', res.session);
+    go('Home');
+    sendQueue();
   } catch (e) {
     toast(e.message, true);
-    if (!data && localStorage.getItem('session')) $('page').innerHTML = '<p class="wait">Could not load. Press Refresh.</p>';
-    if (localStorage.getItem('session')) $('top').hidden = false;
+    button.disabled = false;
+    button.textContent = 'Sign in';
   }
 }
-
-function show() {
-  $('top').hidden = $('tabs').hidden = false;
-  $('who').textContent = data.user.name;
-  $('role').textContent = data.user.role;
-  $('tabs').innerHTML = ['Home', 'Add', 'Stock', 'History'].map(t => `<button data-tab="${t}" class="${t === tab ? 'on' : ''}">${t}</button>`).join('');
-  if (tab === 'Home') $('page').innerHTML = homePage();
-  if (tab === 'Add') $('page').innerHTML = addPage();
-  if (tab === 'Stock') $('page').innerHTML = stockPage();
-  if (tab === 'History') $('page').innerHTML = historyPage();
+function showGoogleButton() {
+  if (!CLIENT_ID || !$('signin')) return;
+  if (!window.google) {
+    const s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client';
+    s.onload = showGoogleButton;
+    return document.head.append(s);
+  }
+  google.accounts.id.initialize({ client_id: CLIENT_ID, callback: a => enter({ action: 'login', credential: a.credential }) });
+  google.accounts.id.renderButton($('signin'), { theme: 'filled_blue', size: 'large', text: 'signin_with' });
 }
 
-function boxTable(boxes) {
-  const sum = k => boxes.reduce((t, b) => t + b[k], 0);
-  const line = b => `<td>${n(b.made)}</td><td>${n(b.moved)}</td><td>${n(b.sent)}</td><td><b class="${b.left < 0 ? 'bad' : ''}">${n(b.left)}</b></td></tr>`;
-  return '<div class="card"><table><tr><th>Box</th><th>Made</th><th>Received / Given</th><th>Sent</th><th>Left</th></tr>'
-    + boxes.map(b => `<tr><td>${esc(b.product)}</td>` + line(b)).join('')
-    + '<tr class="total"><td>Total</td>' + line({ made: sum('made'), moved: sum('moved'), sent: sum('sent'), left: sum('left') }) + '</table></div>';
-}
-
-function homePage() {
-  const left = data.people.reduce((t, p) => t + p.boxes.reduce((s, b) => s + b.left, 0), 0);
-  return `<div class="big"><div>Made today<b>${n(data.madeToday)}</b></div><div>This month<b>${n(data.madeMonth)}</b></div><div>Boxes left<b>${n(left)}</b></div></div>`
-    + data.people.map(p => `<h2>${esc(p.name)}</h2>` + boxTable(p.boxes)).join('')
-    + '<h2>Boxes possible from stock</h2><div class="card"><table><tr><th>Box</th><th>Boxes</th></tr>'
-    + data.possible.map(p => `<tr><td>${esc(p.product)}<small>${p.item ? 'Least stock: ' + esc(p.item) : ''}</small></td><td><b>${p.boxes === null ? '-' : n(p.boxes)}</b></td></tr>`).join('') + '</table></div>';
-}
-
-function stockPage() {
-  return '<h1>Stock now</h1><p class="soft">Last count + purchase - used in boxes</p><div class="card"><table><tr><th>Item</th><th>Stock</th></tr>'
-    + data.stock.map(s => `<tr><td>${esc(s.item)}<small>${s.counted ? 'Counted ' + day(s.counted) : 'Not counted'}</small></td><td><b class="${s.now < 0 ? 'bad' : ''}">${s.now === null ? '-' : n(s.now)}</b> ${esc(s.unit)}</td></tr>`).join('') + '</table></div>';
-}
-
-function addPage() {
-  if (!type) type = data.canAdd[0];
-  if (!request) request = newRequest();
-  const boxes = type === 'made' || type === 'sent', admin = data.user.role === 'Admin';
-  const list = boxes ? data.products.map(p => ({ name: p, unit: '' })) : data.items;
-  const mine = admin ? null : data.people[0];
-  const leftOf = p => type === 'sent' && mine ? `<small>Left: ${n(mine.boxes.find(b => b.product === p).left)}</small>` : '';
-  return (data.canAdd.length > 1 ? '<div class="types">' + data.canAdd.map(t => `<button data-type="${t}" class="${t === type ? 'on' : ''}">${TYPE_SHORT[t]}</button>`).join('') + '</div>' : '')
-    + `<h1>${TYPE_NAME[type]}</h1><form id="form"><label for="date">Date</label><input id="date" type="date" required value="${data.today}" max="${data.today}">`
-    + (boxes && admin ? `<label for="name">Name</label><select id="name" required><option value="">Choose</option>${data.people.map(p => `<option>${esc(p.name)}</option>`).join('')}</select>` : '')
-    + (type === 'purchase' ? `<label for="vendor">Vendor</label><input id="vendor" list="vendors" required maxlength="80" autocomplete="off"><datalist id="vendors">${data.vendors.map(v => `<option value="${esc(v)}">`).join('')}</datalist>` : '')
-    + `<h2>Quantity</h2><p class="soft">${type === 'count' ? 'Write the counted stock at the end of the day. Leave blank if not counted.' : 'Leave blank if none.'}</p><div class="card">`
-    + list.map(i => `<label class="qty"><span>${esc(i.name)}${i.unit ? `<small>${esc(i.unit)}</small>` : leftOf(i.name)}</span><input data-what="${esc(i.name)}" type="number" min="0" step="${i.unit === 'MTR' ? '0.01' : '1'}" inputmode="${i.unit === 'MTR' ? 'decimal' : 'numeric'}"></label>`).join('')
-    + '</div><button class="save">Save</button></form>';
-}
-
-function historyPage() {
-  if (!data.history.length) return '<h1>History</h1><p class="wait">No entries yet</p>';
-  return '<h1>History</h1><p class="soft">Last 100 entries. A wrong entry can be removed within 48 hours.</p><div class="card">'
-    + data.history.map(h => `<div class="item"><div>${esc(h.what)}<small>${day(h.date)} · ${h.transfer ? 'Received / Given' : TYPE_NAME[h.type]}${h.name ? ' · ' + esc(h.name) : ''}</small></div><b>${n(h.qty)} ${esc(h.unit)}</b>${h.request ? `<button data-cancel="${esc(h.request)}">Remove</button>` : ''}</div>`).join('') + '</div>';
-}
-
-// ---------- actions ----------
-async function save() {
-  const rows = [...document.querySelectorAll('[data-what]')].filter(i => i.value !== '').map(i => ({ what: i.dataset.what, qty: Number(i.value) }));
-  if (!rows.length) return toast('Enter at least one quantity', true);
-  const body = { action: 'add', type, request, date: $('date').value, rows };
-  if ($('name')) body.name = $('name').value;
-  if ($('vendor')) body.vendor = $('vendor').value;
-  await work(document.querySelector('.save'), 'Saving...', async () => {
-    const res = await call(body);
-    request = '';
-    toast(res.already ? 'This was already saved. Check it below.' : 'Saved');
-    tab = 'History';
-    await load();
-  });
-}
-
-async function cancel(button) {
-  const id = button.dataset.cancel, rows = data.history.filter(h => h.request === id);
-  if (!confirm('Remove this entry?\n' + rows.map(h => h.what + ': ' + h.qty).join('\n'))) return;
-  await work(button, '...', async () => {
-    await call({ action: 'cancel', request: id });
-    toast('Removed');
-    await load();
-  });
-}
-
-async function work(button, text, job) {
-  if (busy) return;
-  const old = button.textContent;
-  busy = button.disabled = true;
-  button.textContent = text;
-  try { await job(); } catch (e) { toast(e.message, true); }
-  busy = button.disabled = false;
-  button.textContent = old;
+// ---------- taps ----------
+const actions = {
+  refresh: () => refresh().then(() => toast('Updated')).catch(e => toast(e.message, true)),
+  profile: () => openSheet(profileSheet()),
+  install: () => openSheet(installSheet(!!installEvent)),
+  askInstall: () => { installEvent.prompt(); installEvent = null; $('sheet').close(); },
+  close: () => $('sheet').close(),
+  yes: () => { $('sheet').close(); onYes(); },
+  logout: () => {
+    const wait = myQueue().length;
+    if (!wait) return signOut();
+    onYes = () => { setQueue(queue.filter(q => q.email !== data.user.email)); signOut(); };
+    openSheet(confirmSheet('Sign out?', [wait + (wait === 1 ? ' entry is' : ' entries are') + ' not saved yet and will be lost.'], 'Sign out'));
+  }
+};
+function removeEntry(id) {
+  const rows = data.history.filter(h => h.request === id);
+  onYes = async () => {
+    const button = document.querySelector(`[data-cancel="${id}"]`);
+    if (button) button.closest('.card').classList.add('fade');
+    try { await call({ action: 'cancel', request: id }); toast('Removed'); } catch (e) { toast(e.message, true); }
+    if (data) show();
+  };
+  openSheet(confirmSheet('Remove this entry?', rows.map(h => h.what + ': ' + num(h.qty)), 'Remove'));
 }
 
 document.addEventListener('click', e => {
+  if (e.target === $('sheet')) return $('sheet').close();
   const b = e.target.closest('button');
-  if (!b || busy) return;
-  if (b.dataset.tab) { tab = b.dataset.tab; show(); scrollTo(0, 0); }
-  if (b.dataset.type) { type = b.dataset.type; request = ''; show(); }
-  if (b.dataset.cancel) cancel(b);
-  if (b.id === 'refresh') work(b, '...', load);
-  if (b.id === 'logout') { if (window.google) google.accounts.id.disableAutoSelect(); showLogin(); }
+  if (!b) return;
+  const d = b.dataset;
+  if (d.do) actions[d.do]();
+  if (d.go === 'back') { if (history.state && history.state.form) history.back(); else go('Home'); } else if (d.go === 'Add' && data.canAdd.length === 1) openForm(data.canAdd[0]); else if (d.go) go(d.go);
+  if (d.add) openForm(d.add);
+  if (d.filter !== undefined) { filter = d.filter; show(); }
+  if (d.cancel) removeEntry(d.cancel);
+  if (d.fix) { const q = queue.find(x => x.body.request === d.fix); openForm(q.body.type, q.body); }
+  if (d.drop) { setQueue(queue.filter(q => q.body.request !== d.drop)); show(); }
+  if (d.date) { $('date').value = d.date; markDate(); }
+  if (d.step) {
+    const input = b.parentNode.querySelector('input'), v = Math.max(0, (Number(input.value) || 0) + Number(d.step));
+    input.value = v || '';
+    total();
+  }
+});
+const markDate = () => document.querySelectorAll('[data-date]').forEach(b => b.classList.toggle('on', b.dataset.date === $('date').value));
+document.addEventListener('input', e => {
+  if (e.target.id === 'date') markDate();
+  if (e.target.id === 'find') {
+    const words = e.target.value.trim().toLowerCase();
+    document.querySelectorAll('[data-row]').forEach(r => { r.hidden = !r.dataset.row.toLowerCase().includes(words); });
+  }
+  if (e.target.dataset.what || e.target.id === 'name') total();
 });
 document.addEventListener('submit', e => {
   e.preventDefault();
-  if (e.target.id === 'login') work(e.target.querySelector('.save'), 'Please wait...', () => enter({ action: 'loginPin', email: $('email').value, pin: $('pin').value }));
+  if (e.target.id === 'login') enter({ action: 'loginPin', email: $('email').value, pin: $('pin').value });
   else save();
 });
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
-if (localStorage.getItem('session')) load(); else showLogin();
+// ---------- start ----------
+addEventListener('popstate', () => { if (data && signedIn() && type) go('Home'); });
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvent = e; if ($('sheet').open && $('sheet').querySelector('ol')) actions.install(); });
+addEventListener('online', () => { offline = false; changed(); sendQueue(); });
+const wake = () => { if (document.hidden || !signedIn()) return; sendQueue(); if (Date.now() - loadedAt > 30000) refresh().catch(() => {}); };
+document.addEventListener('visibilitychange', wake);
+setInterval(() => { if (!document.hidden && myQueue().some(q => !q.error)) sendQueue(); }, RETRY_SECONDS * 1000);
+setInterval(() => { if (Date.now() - loadedAt > 120000) wake(); }, 30000);
+
+if ('serviceWorker' in navigator) {
+  const first = !navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').catch(e => console.warn(e.message));
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!first && !(tab === 'Add' && type) && !(!signedIn() && $('email') && $('email').value)) location.reload(); });
+}
+if (!signedIn()) showLogin();
+else if (data) { show(); if (myQueue().some(q => !q.error)) sendQueue(); else refresh().catch(e => toast(e.message, true)); }
+else {
+  $('page').innerHTML = '<div class="start"><img src="mark.png" alt="" width="72"><p>Loading</p></div>';
+  refresh().then(show).catch(e => { if (signedIn()) $('page').innerHTML = `<div class="start"><img src="mark.png" alt="" width="72"><p>${esc(e.message)}</p><button class="main" onclick="location.reload()">Try again</button></div>`; });
+}
+// The link with ?install is for sending to staff: it opens the install steps.
+if (location.search.includes('install') && !isInstalled()) actions.install();
