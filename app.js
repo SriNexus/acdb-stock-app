@@ -36,21 +36,22 @@ function showLogin() {
   localStorage.removeItem('session');
   data = null;
   $('top').hidden = $('tabs').hidden = true;
-  $('page').innerHTML = '<div class="card login"><h1>ACDB DCDB Stock</h1><p class="soft">Sign in with your Gmail</p><div id="signin"></div></div>';
+  $('page').innerHTML = '<div class="card login"><h1>ACDB DCDB Stock</h1><form id="login"><label for="email">Gmail</label><input id="email" type="email" required autocomplete="username"><label for="pin">PIN</label><input id="pin" type="password" inputmode="numeric" maxlength="6" required autocomplete="current-password"><button class="save">Sign in</button></form><div id="signin"></div></div>';
   showGoogleButton();
 }
 function showGoogleButton() {
-  if (!$('signin') || !window.google) return;
+  if (!CLIENT_ID || !$('signin') || !window.google) return;
   google.accounts.id.initialize({ client_id: CLIENT_ID, callback: signedIn });
   google.accounts.id.renderButton($('signin'), { theme: 'filled_blue', size: 'large', text: 'signin_with' });
 }
 async function signedIn(answer) {
-  try {
-    const res = await call({ action: 'login', credential: answer.credential });
-    localStorage.setItem('session', res.session);
-    tab = 'Home'; type = '';
-    await load();
-  } catch (e) { toast(e.message, true); }
+  try { await enter({ action: 'login', credential: answer.credential }); } catch (e) { toast(e.message, true); }
+}
+async function enter(body) {
+  const res = await call(body);
+  localStorage.setItem('session', res.session);
+  tab = 'Home'; type = request = '';
+  await load();
 }
 
 // ---------- screens ----------
@@ -165,7 +166,11 @@ document.addEventListener('click', e => {
   if (b.id === 'refresh') work(b, '...', load);
   if (b.id === 'logout') { if (window.google) google.accounts.id.disableAutoSelect(); showLogin(); }
 });
-document.addEventListener('submit', e => { e.preventDefault(); save(); });
+document.addEventListener('submit', e => {
+  e.preventDefault();
+  if (e.target.id === 'login') work(e.target.querySelector('.save'), 'Please wait...', () => enter({ action: 'loginPin', email: $('email').value, pin: $('pin').value }));
+  else save();
+});
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 if (localStorage.getItem('session')) load(); else showLogin();

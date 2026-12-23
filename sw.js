@@ -1,5 +1,5 @@
 // Keeps the app screens on the phone. Data always comes fresh from the sheet.
-const CACHE = 'acdb-1';
+const CACHE = 'acdb-2';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon-192.png'];
 
 self.addEventListener('install', e => {

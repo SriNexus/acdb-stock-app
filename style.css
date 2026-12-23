@@ -12,7 +12,8 @@ main { max-width:620px; margin:0 auto; padding:14px 14px 100px; }
 h1 { font-size:22px; margin:0 0 6px; } h2 { font-size:17px; margin:22px 0 8px; }
 p { margin:6px 0; } .soft { color:var(--soft); font-size:14px; } .wait { text-align:center; padding:40px 0; color:var(--soft); }
 .card { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
-.login { margin-top:18vh; padding:26px 20px; text-align:center; } #signin { display:flex; justify-content:center; min-height:44px; margin-top:18px; }
+.login label { text-align:left; }
+.login { margin-top:12vh; padding:26px 20px; text-align:center; } #signin { display:flex; justify-content:center; margin-top:12px; }
 .big { display:flex; gap:10px; margin-bottom:6px; } .big div { flex:1; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; }
 .big b { display:block; font-size:26px; line-height:1.2; }
 table { width:100%; border-collapse:collapse; } th, td { padding:10px 8px; text-align:right; border-top:1px solid var(--line); }
